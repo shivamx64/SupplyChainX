@@ -1,413 +1,197 @@
-# Secure Software Delivery Platform
+# SupplyChainX
 
-> A production-inspired DevSecOps platform that demonstrates how modern software is securely built, verified, deployed, and monitored on Kubernetes using GitOps and cloud-native tooling.
+SupplyChainX is an AI-powered software supply chain security scanner. It is being
+built incrementally: first a reliable scan orchestration backend, then real
+scanner adapters, policy evaluation, grounded AI explanations, and a frontend.
 
----
+> **Status: Phase 1 core backend implemented, awaiting acceptance.** Scanners,
+> AI, frontend, Kubernetes, and AWS are not implemented yet. The repository still
+> contains the original Flask demo under `app/` as a runnable legacy artifact.
 
-## Overview
+## What works today
 
-The goal of this project is **not** to build a feature-rich application.
+- Go API and worker binaries with graceful shutdown and structured logs.
+- PostgreSQL schema managed by embedded SQL migrations.
+- Local email/password accounts with Argon2id hashing.
+- Opaque sessions with CSRF protection and scoped API tokens.
+- Per-user ownership of repositories and scans.
+- GitHub repository URL validation and registration (no cloning yet).
+- Asynchronous scan records with a fixed 10-stage pipeline, idempotent creation,
+  listing, status, and cancellation.
+- Durable `scan_stages` queue using `FOR UPDATE SKIP LOCKED`, retries, heartbeats,
+  and lease recovery.
+- Prometheus metrics, `/healthz`, `/readyz`, and request IDs.
+- Docker Compose stack for PostgreSQL, Redis, migrations, API, and worker.
+- OpenAPI contract and integration tests against real PostgreSQL.
 
-Instead, the objective is to demonstrate how software moves safely from a developer's machine to a production Kubernetes cluster while passing through multiple layers of automation, security validation, policy enforcement, and observability.
+Scans stay `PENDING` in Phase 1. The worker intentionally does not claim stages
+until Phase 2 registers clone/scanner handlers; marking work complete without
+running it would be false reporting.
 
-The application itself is intentionally simple. It serves as an artifact flowing through an enterprise-grade software delivery pipeline.
+## Not implemented yet
 
-This repository is designed to simulate how modern Platform Engineering and DevSecOps teams build and operate secure cloud-native applications.
+| Area | Status |
+|---|---|
+| Repository cloning | Phase 2 |
+| Syft SBOM, Trivy, Gitleaks adapters | Phase 3 |
+| OPA/Rego policies | Phase 4 |
+| Rootless BuildKit image builds | Phase 5 |
+| Cosign verification | Phase 6 |
+| Grounded AI explanations / RAG | Phase 7 |
+| Next.js frontend | Phase 8 |
+| Kubernetes Jobs | Phase 9 |
+| AWS deployment | Phase 10 (cost-gated) |
+| GitHub App integration | Phase 11 |
 
----
-
-# Project Goals
-
-This project focuses on the complete software delivery lifecycle, including:
-
-* Application development
-* Containerization
-* Infrastructure as Code
-* Continuous Integration
-* Continuous Delivery
-* GitOps
-* Kubernetes Security
-* Supply Chain Security
-* Runtime Security
-* Observability
-* Cloud Infrastructure on AWS
-
-Rather than showcasing application complexity, this repository demonstrates engineering practices used in real production environments.
-
----
-
-# Architecture
+## Architecture
 
 ```text
-                     Developer
-                         │
-                         ▼
-                    GitHub Repository
-                         │
-                         ▼
-                  GitHub Actions (CI)
-                         │
-        ┌────────────────┼────────────────┐
-        │                │                │
-        ▼                ▼                ▼
-   Unit Tests       Security Scans    Docker Build
-        │                │                │
-        │        ┌───────┼────────┐       │
-        │        │       │        │       │
-        │    Semgrep  Gitleaks  Trivy     │
-        │                │                │
-        └────────────────┼────────────────┘
-                         │
-                         ▼
-                  Generate SBOM (Syft)
-                         │
-                         ▼
-              Sign Container (Cosign)
-                         │
-                         ▼
-                  Push Image to AWS ECR
-                         │
-                         ▼
-               Update GitOps Repository
-                         │
-                         ▼
-                      Argo CD
-                         │
-                         ▼
-                    Amazon EKS
-                         │
-     ┌───────────────────┼────────────────────┐
-     │                   │                    │
-     ▼                   ▼                    ▼
- Kyverno          Network Policies         RBAC
-     │
-     ▼
- Application Deployment
-     │
-     ▼
- Runtime Monitoring (Falco)
-     │
-     ▼
- Prometheus • Grafana • Loki • OpenTelemetry
+                    ┌──────────────────────────────┐
+  Browser / CI ────►│  API (Go, chi)               │
+                    │  auth · repos · scans · RBAC │
+                    └───────┬──────────────┬───────┘
+                            │              │
+                  ┌─────────▼─────┐  ┌─────▼────────────┐
+                  │ PostgreSQL 18 │  │ Redis 8          │
+                  │ state + queue │  │ rate limits      │
+                  └─────────┬─────┘  └──────────────────┘
+                            │ scan_stages (SKIP LOCKED)
+                    ┌───────▼──────────────────────────┐
+                    │ Worker (Go)                      │
+                    │ stage handlers arrive in Phase 2 │
+                    └───────┬──────────────────────────┘
+                            │
+                    ┌───────▼──────────────┐
+                    │ Local artifact store │
+                    │ S3 interface later   │
+                    └──────────────────────┘
 ```
 
----
-
-# Technology Stack
-
-## Application
-
-* Python
-* Flask
-* PostgreSQL
-* Redis
-
----
-
-## Containerization
-
-* Docker
-* Docker Compose
-
----
-
-## Cloud
-
-* AWS
-* Amazon EKS
-* Amazon ECR
-* IAM
-* VPC
-* Route53
-* ACM
-* S3
-
----
-
-## Infrastructure as Code
-
-* Terraform
-
----
-
-## Kubernetes
-
-* Deployments
-* Services
-* Ingress
-* ConfigMaps
-* Secrets
-* RBAC
-* Network Policies
-
----
-
-## GitOps
-
-* Argo CD
-* Helm
-* Kustomize
-
----
-
-## CI/CD
-
-* GitHub Actions
-
----
-
-## DevSecOps
-
-### Source Code Security
-
-* Semgrep
-* Gitleaks
-
-### Dependency & Container Security
-
-* Trivy
-* Dependabot
-
-### Supply Chain Security
-
-* Syft
-* Cosign
-
-### Runtime Security
-
-* Falco
-
-### Policy Enforcement
-
-* Kyverno
-
----
-
-## Observability
-
-* Prometheus
-* Grafana
-* Loki
-* OpenTelemetry
-* Alertmanager
-
----
-
-# Software Delivery Lifecycle
-
-The project follows a secure software delivery pipeline inspired by modern enterprise engineering practices.
-
-## 1. Development
-
-A developer writes code and pushes changes to GitHub.
-
----
-
-## 2. Continuous Integration
-
-Every push automatically triggers GitHub Actions.
-
-The pipeline performs:
-
-* Code formatting
-* Unit tests
-* Integration tests
-* Build validation
-
----
-
-## 3. Security Validation
-
-Before the application is allowed to build, multiple security checks are executed.
-
-### Static Application Security Testing
-
-Semgrep scans the source code for insecure coding patterns.
-
-### Secret Detection
-
-Gitleaks prevents credentials and API keys from being committed.
-
-### Dependency Scanning
-
-Trivy identifies vulnerable packages and dependencies.
-
-### Container Scanning
-
-The container image is scanned for known vulnerabilities before publication.
-
-The pipeline fails if vulnerabilities exceed the configured severity threshold.
-
----
-
-## 4. Supply Chain Security
-
-Once the application passes all validation stages:
-
-* An SBOM is generated.
-* The container image is digitally signed.
-* The signature is verified before deployment.
-
-This ensures that only trusted and verifiable images are deployed.
-
----
-
-## 5. Container Registry
-
-Verified images are pushed to Amazon Elastic Container Registry (ECR).
-
-The registry becomes the single trusted source for deployment artifacts.
-
----
-
-## 6. GitOps Deployment
-
-Instead of deploying directly from the CI pipeline, deployment manifests are updated in the GitOps repository.
-
-Argo CD continuously monitors the repository and reconciles the Kubernetes cluster to the desired state.
-
-This creates an auditable and declarative deployment workflow.
-
----
-
-## 7. Kubernetes Security
-
-Before workloads are admitted into the cluster, Kyverno validates every resource.
-
-Example policies include:
-
-* No privileged containers
-* No root users
-* No latest image tags
-* Required CPU and memory limits
-* Required security contexts
-
-Network Policies restrict communication between workloads, and RBAC ensures least-privilege access across the cluster.
-
----
-
-## 8. Runtime Security
-
-Falco continuously monitors the cluster for suspicious behavior.
-
-Examples include:
-
-* Interactive shells inside containers
-* Unexpected file access
-* Privilege escalation attempts
-* Cryptocurrency mining behavior
-* Suspicious process execution
-
----
-
-## 9. Observability
-
-Every component exports telemetry.
-
-The platform collects:
-
-* Metrics
-* Logs
-* Traces
-
-Dashboards provide visibility into application health, infrastructure status, deployment performance, and operational reliability.
-
----
-
-# Repository Structure
+The API and worker are separate binaries. Untrusted repository and scanner
+processing belongs in the worker, never in the API process.
+
+## Quick start
+
+```bash
+cp .env.example .env
+# Set SCX_SESSION_SECRET to: openssl rand -base64 48
+docker compose up --build
+```
+
+Then:
+
+```bash
+curl -s http://localhost:8080/readyz
+curl -s http://localhost:8080/metrics | head
+```
+
+Register and log in:
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.com","password":"correct horse battery staple"}'
+
+curl -s -c cookies.txt -X POST http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.com","password":"correct horse battery staple"}'
+```
+
+See [docs/API.md](docs/API.md) for the full walkthrough and
+[docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md) for manual setup.
+
+## Development
+
+```bash
+cd backend
+go test ./...
+go vet ./...
+go build ./...
+```
+
+Integration tests need PostgreSQL. By default they use
+`postgres://postgres:postgres@127.0.0.1:55432/supplychainx?sslmode=disable`;
+override with `SCX_TEST_DATABASE_URL`. If no database is reachable, the
+integration package prints a skip message and exits successfully.
+
+Useful commands:
+
+```bash
+make test
+make check
+make compose-up
+make openapi-lint
+```
+
+## Repository layout
 
 ```text
-secure-software-delivery-platform/
-│
-├── app/                # Application source code
-├── infrastructure/     # Terraform, Kubernetes, Helm, ArgoCD
-├── security/           # Security tooling configurations
-├── docs/               # Architecture and documentation
-├── scripts/            # Automation scripts
-├── .github/            # GitHub Actions workflows
-├── Makefile
-└── README.md
+backend/
+  cmd/api/            API entrypoint
+  cmd/worker/         Worker entrypoint (health + heartbeat; queue disabled)
+  cmd/migrate/        Migration runner
+  internal/auth/      Argon2id, sessions, tokens, scopes, CSRF
+  internal/config/    Environment validation
+  internal/database/  pgx pool, migrations, SQL queries
+  internal/httpapi/   Router, middleware, handlers, error contract
+  internal/jobs/      Durable stage queue and lease recovery
+  internal/repository URL validation and repository service
+  internal/scan/      State machine and scan service
+  internal/storage/   Artifact storage interface and local backend
+  internal/telemetry/ Logging and Prometheus metrics
+  migrations/         Embedded SQL migrations
+  tests/              PostgreSQL-backed integration tests
+app/                  Legacy Flask demo (untouched, not part of the new stack)
+docs/                 Audit, architecture, roadmap, API, database, security
+infrastructure/       Empty placeholders for later phases
 ```
 
----
+## Security posture
 
-# Project Roadmap
+- Argon2id password hashing; hashed opaque sessions and API tokens.
+- Session CSRF protection; scoped bearer tokens.
+- Ownership checks on every repository and scan query.
+- Strict JSON parsing, body limits, URL/path validation, security headers.
+- Rate-limited login and scan creation.
+- No Docker socket, no shell execution, no billable AWS resources in Phase 1.
+- Non-root container user; read-only configuration from the environment.
 
-The platform is built incrementally.
+See [docs/SECURITY_BOUNDARIES.md](docs/SECURITY_BOUNDARIES.md) for the implemented
+controls, known limitations, and planned boundaries.
 
-* Phase 1 — Application Development
-* Phase 2 — Docker & Local Development
-* Phase 3 — AWS Infrastructure (Terraform)
-* Phase 4 — Kubernetes Deployment
-* Phase 5 — GitHub Actions CI/CD
-* Phase 6 — Security Scanning
-* Phase 7 — Supply Chain Security
-* Phase 8 — GitOps with Argo CD
-* Phase 9 — Kubernetes Policy Enforcement
-* Phase 10 — Observability
-* Phase 11 — Runtime Security
-* Phase 12 — Production Hardening
+## Documentation
 
-Each phase introduces a new layer of the software delivery lifecycle while building upon previous work.
+- [Project audit](docs/PROJECT_AUDIT.md) — what the original repository actually contained.
+- [Architecture](docs/ARCHITECTURE.md) — target design and boundaries.
+- [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md) — phases, scope, and approval gates.
+- [API guide](docs/API.md) and [OpenAPI contract](docs/openapi.yaml).
+- [Database](docs/DATABASE.md) — schema, state machine, queue semantics.
+- [Local development](docs/LOCAL_DEVELOPMENT.md).
+- [Security boundaries](docs/SECURITY_BOUNDARIES.md).
 
----
+## Legacy Flask application
 
-# Learning Objectives
+The original Flask CRUD demo remains under `app/` so it can be reviewed and run
+during the transition. It is not the product backend. It will be retired only
+after Phase 1 acceptance and a separate deletion approval.
 
-This project aims to provide hands-on experience with:
+## Roadmap
 
-* Cloud-native application deployment
-* Kubernetes architecture
-* Infrastructure as Code
-* Continuous Integration
-* Continuous Delivery
-* GitOps workflows
-* DevSecOps practices
-* Container security
-* Supply chain security
-* Kubernetes policy enforcement
-* Runtime threat detection
-* Observability and monitoring
-* Production deployment strategies
+1. **Phase 1 (current):** core backend foundation.
+2. Phase 2: repository cloning and workspace isolation.
+3. Phase 3: Syft, Trivy, and Gitleaks adapters.
+4. Phase 4: OPA/Rego policy evaluation.
+5. Phase 5: rootless BuildKit image builds and image scanning.
+6. Phase 6: Cosign signature verification.
+7. Phase 7: grounded AI explanations with deterministic fallback.
+8. Phase 8: Next.js frontend.
+9. Phase 9: Kubernetes Jobs.
+10. Phase 10: cost-gated AWS deployment.
+11. Phase 11: GitHub App integration.
 
----
+Kubernetes and AWS are deferred. No billable cloud resources are provisioned
+without a documented cost estimate and explicit approval.
 
-# Why This Project?
+## License
 
-Many Kubernetes projects demonstrate how to deploy an application.
-
-This project demonstrates how to securely deliver software from source code to production.
-
-The emphasis is placed on engineering processes rather than application complexity.
-
-By completing this project, you gain practical experience with technologies and workflows commonly used by Platform Engineering, Cloud Engineering, Site Reliability Engineering (SRE), and DevSecOps teams.
-
----
-
-# Future Enhancements
-
-Potential improvements include:
-
-* Canary deployments
-* Blue/Green deployments
-* Progressive delivery
-* Multi-region deployment
-* Multi-cluster GitOps
-* Service Mesh integration
-* Disaster recovery automation
-* Policy testing pipelines
-* Chaos Engineering
-* Automated compliance reporting
-* DORA metrics dashboard
-* Cost observability
-* Multi-environment promotion workflows
-
----
-
-# License
-
-This project is licensed under the MIT License.
-
----
-
-> **Note:** This repository is intended as an educational, production-inspired implementation of a secure cloud-native software delivery platform. Every component is added incrementally to demonstrate not only how modern DevSecOps tools are used, but also why they are necessary in a secure software supply chain.
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS worker_heartbeats;
+DROP TABLE IF EXISTS scan_events;
+DROP TABLE IF EXISTS artifacts;
+DROP TABLE IF EXISTS scan_stages;
+DROP TABLE IF EXISTS scans;
+DROP TABLE IF EXISTS repositories;
+DROP TABLE IF EXISTS api_tokens;
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS users;

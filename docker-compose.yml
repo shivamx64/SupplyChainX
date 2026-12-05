@@ -1,0 +1,99 @@
+name: supplychainx
+
+x-app-env: &app-env
+  SCX_ENV: ${SCX_ENV:-development}
+  SCX_DATABASE_URL: postgres://scx:scx@postgres:5432/supplychainx?sslmode=disable
+  SCX_REDIS_URL: redis://redis:6379/0
+  SCX_SESSION_SECRET: ${SCX_SESSION_SECRET:-dev-only-change-me-please-32bytes!}
+  SCX_LOG_LEVEL: ${SCX_LOG_LEVEL:-info}
+  SCX_REGISTRATION_ENABLED: ${SCX_REGISTRATION_ENABLED:-true}
+  SCX_COOKIE_SECURE: ${SCX_COOKIE_SECURE:-false}
+  SCX_ARTIFACT_LOCAL_DIR: /app/var/artifacts
+  SCX_WORKSPACE_DIR: /app/var/workspaces
+  SCX_WORKER_QUEUE_ENABLED: "false"
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: scx
+      POSTGRES_PASSWORD: scx
+      POSTGRES_DB: supplychainx
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scx -d supplychainx"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "6379:6379"
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: supplychainx-api:dev
+    command: ["/app/migrate"]
+    environment:
+      SCX_DATABASE_URL: postgres://scx:scx@postgres:5432/supplychainx?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: supplychainx-api:dev
+    environment:
+      <<: *app-env
+      SCX_HTTP_ADDR: ":8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - artifacts:/app/var/artifacts
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    image: supplychainx-worker:dev
+    environment:
+      <<: *app-env
+      SCX_WORKER_HTTP_ADDR: ":8081"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - artifacts:/app/var/artifacts
+    ports:
+      - "8081:8081"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  artifacts:

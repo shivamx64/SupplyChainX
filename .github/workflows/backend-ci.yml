@@ -1,0 +1,101 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test, vet, and build
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: scx
+          POSTGRES_PASSWORD: scx
+          POSTGRES_DB: supplychainx
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scx -d supplychainx"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      SCX_TEST_DATABASE_URL: postgres://scx:scx@127.0.0.1:5432/supplychainx?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: latest
+          working-directory: backend
+
+      - name: Test
+        run: go test ./... -count=1
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Build API image
+        working-directory: .
+        run: docker build -t supplychainx-api:ci ./backend
+
+      - name: Build worker image
+        working-directory: .
+        run: docker build -f backend/Dockerfile.worker -t supplychainx-worker:ci ./backend
+
+  openapi:
+    name: Lint OpenAPI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Lint contract
+        run: npx --yes @redocly/cli@latest lint docs/openapi.yaml

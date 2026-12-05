@@ -9,6 +9,33 @@ __pycache__/
 # Environment files
 .env
 *.env
+!.env.example
+
+# Go
+backend/bin/
+backend/var/
+backend/coverage.out
+*.test
+*.prof
+
+# Frontend (later phases)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+node_modules/
+.next/
+
+# Local runtime data
+var/
+artifacts/
+workspaces/
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
 
 # macOS/Linux
 .DS_Store
@@ -17,9 +44,6 @@ __pycache__/
 .vscode/
 .idea/
 
-# Python
-__pycache__/
-*.py[cod]
-.pytest_cache/
+# Python coverage
 .coverage
 htmlcov/

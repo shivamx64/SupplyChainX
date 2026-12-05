@@ -1,0 +1,967 @@
+openapi: 3.0.3
+info:
+  title: SupplyChainX API
+  version: 0.1.0
+  description: |
+    Phase 1 core backend: authentication, repository registration, and scan
+    lifecycle management. Repository cloning and scanners are not implemented
+    in this phase.
+
+    Authentication uses either an opaque session cookie (`scx_session`) or a
+    scoped bearer API token (`scx_pat_...`). Cookie-authenticated state-changing
+    requests must also send the `X-CSRF-Token` value returned by login. Bearer
+    tokens are not cookie-based and do not require CSRF.
+  license:
+    name: MIT
+    url: https://opensource.org/license/mit
+servers:
+  - url: http://localhost:8080
+    description: Local development
+tags:
+  - name: Health
+    description: Liveness, readiness, and Prometheus metrics.
+  - name: Auth
+    description: Local accounts, sessions, and the current principal.
+  - name: Tokens
+    description: Scoped API token lifecycle.
+  - name: Repositories
+    description: GitHub repository registration and ownership.
+  - name: Scans
+    description: Asynchronous scan creation, status, and cancellation.
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version]
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  version:
+                    type: string
+                    example: dev
+  /readyz:
+    get:
+      operationId: getReady
+      tags: [Health]
+      summary: Readiness probe
+      description: Checks PostgreSQL, Redis, and artifact storage.
+      security: []
+      responses:
+        "200":
+          description: All dependencies are reachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: One or more dependencies are unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [Health]
+      summary: Prometheus metrics
+      security: []
+      responses:
+        "200":
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      tags: [Auth]
+      summary: Register a local account
+      description: Disabled when registration is closed (the production default).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              additionalProperties: false
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 12
+                  maxLength: 128
+                display_name:
+                  type: string
+                  maxLength: 100
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      tags: [Auth]
+      summary: Log in and create a session
+      description: Sets `scx_session` (HttpOnly) and `scx_csrf` cookies. The CSRF token is also returned in JSON.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              additionalProperties: false
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+      responses:
+        "200":
+          description: Session created
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      tags: [Auth]
+      summary: Revoke the current session
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/me:
+    get:
+      operationId: getMe
+      tags: [Auth]
+      summary: Current principal
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Current user and credential metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/tokens:
+    get:
+      operationId: listTokens
+      tags: [Tokens]
+      summary: List API token metadata
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Active tokens owned by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Token"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createToken
+      tags: [Tokens]
+      summary: Create an API token
+      description: The raw secret is returned exactly once and is never stored. Requires a session credential; API tokens cannot mint or revoke tokens.
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTokenRequest"
+      responses:
+        "201":
+          description: Token created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateTokenResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/tokens/{id}:
+    delete:
+      operationId: revokeToken
+      tags: [Tokens]
+      summary: Revoke an API token
+      description: Requires a session credential; API tokens cannot revoke tokens.
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceID"
+        - $ref: "#/components/parameters/CSRFToken"
+      responses:
+        "204":
+          description: Token revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/repositories/validate:
+    post:
+      operationId: validateRepository
+      tags: [Repositories]
+      summary: Validate a GitHub repository URL
+      description: Structural validation only. No network request is made in Phase 1.
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RepositoryURLRequest"
+      responses:
+        "200":
+          description: URL is valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryValidation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/repositories:
+    get:
+      operationId: listRepositories
+      tags: [Repositories]
+      summary: List owned repositories
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Repository page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createRepository
+      tags: [Repositories]
+      summary: Register a repository
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RepositoryURLRequest"
+      responses:
+        "201":
+          description: Repository registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/repositories/{id}:
+    get:
+      operationId: getRepository
+      tags: [Repositories]
+      summary: Get an owned repository
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceID"
+      responses:
+        "200":
+          description: Repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteRepository
+      tags: [Repositories]
+      summary: Soft-delete an owned repository
+      description: Rejected while the repository has PENDING or RUNNING scans.
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceID"
+        - $ref: "#/components/parameters/CSRFToken"
+      responses:
+        "204":
+          description: Repository deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/scans:
+    get:
+      operationId: listScans
+      tags: [Scans]
+      summary: List owned scans
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - name: repository_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ScanStatus"
+      responses:
+        "200":
+          description: Scan page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createScan
+      tags: [Scans]
+      summary: Create a scan
+      description: |
+        Creates a scan and its fixed stage rows. The request is idempotent per
+        caller and `Idempotency-Key`; replaying the key returns the original
+        scan with status 200 and `Idempotent-Replayed: true`.
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._:-]{1,128}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateScanRequest"
+      responses:
+        "201":
+          description: Scan created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        "200":
+          description: Idempotent replay of an existing scan
+          headers:
+            Idempotent-Replayed:
+              schema:
+                type: string
+                example: "true"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/scans/{id}:
+    get:
+      operationId: getScan
+      tags: [Scans]
+      summary: Get scan status and stages
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceID"
+      responses:
+        "200":
+          description: Scan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/scans/{id}/cancel:
+    post:
+      operationId: cancelScan
+      tags: [Scans]
+      summary: Cancel a pending or running scan
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceID"
+        - $ref: "#/components/parameters/CSRFToken"
+      responses:
+        "200":
+          description: Scan cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: scx_session
+      description: Opaque session cookie set by login.
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: "API token with prefix `scx_pat_` and explicit scopes."
+  parameters:
+    CSRFToken:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      description: Required for cookie-authenticated state-changing requests. Not required for bearer tokens.
+      schema:
+        type: string
+    ResourceID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Authentication required or invalid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Forbidden:
+      description: Forbidden, insufficient scope, or CSRF failure
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource not found or not owned by the caller
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Duplicate resource, active scans, or invalid state transition
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    TooManyRequests:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    UnsupportedMediaType:
+      description: Content-Type is not application/json
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: invalid_input
+            message:
+              type: string
+            request_id:
+              type: string
+    Readiness:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, unready]
+        checks:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [ok, failed]
+    User:
+      type: object
+      required: [id, email, display_name, role, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        role:
+          type: string
+          enum: [user, admin]
+        created_at:
+          type: string
+          format: date-time
+    LoginResponse:
+      type: object
+      required: [user, csrf_token, expires_at]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        csrf_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    MeResponse:
+      type: object
+      required: [user, auth_type, scopes]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        auth_type:
+          type: string
+          enum: [session, api_token]
+        scopes:
+          type: array
+          items:
+            type: string
+    Token:
+      type: object
+      required: [id, name, token_prefix, scopes, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        token_prefix:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+            enum: [scans:read, scans:write, repos:read, repos:write, tokens:read]
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    CreateTokenRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        scopes:
+          type: array
+          items:
+            type: string
+            enum: [scans:read, scans:write, repos:read, repos:write, tokens:read]
+        expires_in_hours:
+          type: integer
+          minimum: 1
+          maximum: 8760
+    CreateTokenResponse:
+      type: object
+      required: [token, secret]
+      properties:
+        token:
+          $ref: "#/components/schemas/Token"
+        secret:
+          type: string
+          description: Returned once; store it securely.
+    RepositoryURLRequest:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          example: https://github.com/acme/widgets
+    RepositoryValidation:
+      type: object
+      required: [owner, name, canonical_url]
+      properties:
+        owner:
+          type: string
+        name:
+          type: string
+        canonical_url:
+          type: string
+    Repository:
+      type: object
+      required: [id, provider, owner_name, repo_name, canonical_url, is_private, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider:
+          type: string
+          enum: [github]
+        owner_name:
+          type: string
+        repo_name:
+          type: string
+        canonical_url:
+          type: string
+        default_branch:
+          type: string
+          nullable: true
+        github_repo_id:
+          type: integer
+          format: int64
+          nullable: true
+        is_private:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RepositoryList:
+      type: object
+      required: [items, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Repository"
+        limit:
+          type: integer
+        offset:
+          type: integer
+    ScanStatus:
+      type: string
+      enum: [PENDING, RUNNING, COMPLETED, PARTIALLY_COMPLETED, FAILED, CANCELLED]
+    ScanStageName:
+      type: string
+      enum:
+        - CLONING
+        - ANALYZING
+        - SBOM_GENERATION
+        - VULNERABILITY_SCANNING
+        - IMAGE_BUILD
+        - IMAGE_SCANNING
+        - SIGNATURE_VERIFICATION
+        - POLICY_EVALUATION
+        - AI_ANALYSIS
+        - REPORT_GENERATION
+    ScanStage:
+      type: object
+      required: [id, position, stage, status, attempt, max_attempts, required, metrics, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+        stage:
+          $ref: "#/components/schemas/ScanStageName"
+        status:
+          type: string
+          enum: [PENDING, RUNNING, SUCCEEDED, FAILED, SKIPPED, CANCELLED]
+        attempt:
+          type: integer
+        max_attempts:
+          type: integer
+        required:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        error_code:
+          type: string
+          nullable: true
+        error_message:
+          type: string
+          nullable: true
+        metrics:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Scan:
+      type: object
+      required: [id, repository_id, status, current_stage, config_hash, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        repository_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/ScanStatus"
+        current_stage:
+          type: string
+          enum:
+            - CLONING
+            - ANALYZING
+            - SBOM_GENERATION
+            - VULNERABILITY_SCANNING
+            - IMAGE_BUILD
+            - IMAGE_SCANNING
+            - SIGNATURE_VERIFICATION
+            - POLICY_EVALUATION
+            - AI_ANALYSIS
+            - REPORT_GENERATION
+            - COMPLETED
+        commit_sha:
+          type: string
+          nullable: true
+        branch:
+          type: string
+          nullable: true
+        scan_config:
+          type: object
+        config_hash:
+          type: string
+        policy_bundle_version:
+          type: string
+          nullable: true
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        cancel_requested_at:
+          type: string
+          format: date-time
+          nullable: true
+        error_code:
+          type: string
+          nullable: true
+        error_message:
+          type: string
+          nullable: true
+        summary:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        stages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScanStage"
+    CreateScanRequest:
+      type: object
+      required: [repository_id]
+      additionalProperties: false
+      properties:
+        repository_id:
+          type: string
+          format: uuid
+        branch:
+          type: string
+        commit_sha:
+          type: string
+          pattern: "^[0-9a-fA-F]{7,40}$"
+        profile:
+          type: string
+          pattern: "^[a-z0-9-]{1,32}$"
+          default: default
+    ScanList:
+      type: object
+      required: [items, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Scan"
+        limit:
+          type: integer
+        offset:
+          type: integer
